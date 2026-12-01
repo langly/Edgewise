@@ -2,6 +2,8 @@
 
 A fast waveform viewer for VCD (Value Change Dump) files, written in C++17 with Qt 6 Widgets.
 
+![Edgewise showing a 7.8M-change dump zoomed in around the cursor](doc/big_zoomed.png)
+
 ## Build
 
 Needs CMake 3.16+ and Qt 6.3+ (`apt install qt6-base-dev`, `brew install qt`, or the Qt online installer).
