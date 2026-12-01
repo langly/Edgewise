@@ -1,0 +1,25 @@
+{
+    "version": 1,
+    "vcd": "sample.vcd",
+    "view": { "start": 0, "end": 400 },
+    "cursor": 125,
+    "nameWidth": 320,
+    "markers": [
+        { "name": "A", "time": 35 },
+        { "name": "B", "time": 185 }
+    ],
+    "rows": [
+        { "signal": "top.clk", "bit": -1, "radix": "hex", "expanded": false },
+        { "signal": "top.rst_n", "bit": -1, "radix": "hex", "expanded": false },
+        { "signal": "top.cpu.state [2:0]", "bit": -1, "radix": "bin", "expanded": true },
+        { "signal": "top.cpu.state [2:0]", "bit": 2, "radix": "hex", "expanded": false },
+        { "signal": "top.cpu.state [2:0]", "bit": 1, "radix": "hex", "expanded": false },
+        { "signal": "top.cpu.state [2:0]", "bit": 0, "radix": "hex", "expanded": false },
+        { "signal": "top.cpu.pc [15:0]", "bit": -1, "radix": "dec", "expanded": false },
+        { "signal": "top.bus.valid", "bit": -1, "radix": "hex", "expanded": false },
+        { "signal": "top.bus.addr [7:0]", "bit": -1, "radix": "signed", "expanded": false },
+        { "signal": "top.bus.data [31:0]", "bit": -1, "radix": "hex", "expanded": false },
+        { "signal": "top.analog.temp", "bit": -1, "radix": "hex", "expanded": false },
+        { "signal": "top.does.not.exist", "bit": -1, "radix": "hex", "expanded": false }
+    ]
+}
