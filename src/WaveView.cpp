@@ -890,7 +890,7 @@ void WaveView::contextMenuEvent(QContextMenuEvent* e) {
                 QAction* a = rm->addAction(label, this, [this, rad = rad] { setRadixForSelected(rad); });
                 a->setCheckable(true);
                 a->setChecked(std::all_of(rows_.begin(), rows_.end(),
-                                          [&](const Row& x) { return !x.selected || x.isSpacer() || x.radix == rad; }));
+                                          [rad = rad](const Row& x) { return !x.selected || x.isSpacer() || x.radix == rad; }));
             }
         }
         const bool canExpand = std::any_of(rows_.begin(), rows_.end(), [&](const Row& x) {
