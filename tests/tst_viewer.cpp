@@ -6,7 +6,9 @@
 #include "WaveView.h"
 
 #include <QFile>
+#include <QMenu>
 #include <QMimeData>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -40,6 +42,7 @@ int rowY(int row) { return 26 + row * 24 + 12; }  // kRulerH + row * kRowH + hal
 class TestViewer : public QObject {
     Q_OBJECT
 private Q_SLOTS:
+    void initTestCase();
     void parseSample();
     void leftExtension();
     void radixFormatting();
@@ -50,7 +53,20 @@ private Q_SLOTS:
     void sessionRoundTrip();
     void viewClampAndZoomBox();
     void spacers();
+    void recentFiles();
+
+private:
+    QTemporaryDir settingsDir_;
 };
+
+void TestViewer::initTestCase() {
+    // Keep QSettings away from the user's real preferences (recent files etc.).
+    QVERIFY(settingsDir_.isValid());
+    QCoreApplication::setOrganizationName("EdgewiseTest");
+    QCoreApplication::setApplicationName("tst_viewer");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir_.path());
+}
 
 void TestViewer::parseSample() {
     QString err;
@@ -356,6 +372,51 @@ void TestViewer::spacers() {
     QVERIFY(w.rows()[0].isSpacer());
     w.removeSelected();
     QVERIFY(std::none_of(w.rows().begin(), w.rows().end(), [](const WaveView::Row& r) { return r.isSpacer(); }));
+}
+
+void TestViewer::recentFiles() {
+    MainWindow win;
+    win.clearRecentVcds();
+    QVERIFY(win.recentVcds().isEmpty());
+    auto* menu = win.findChild<QMenu*>("recentMenu");
+    QVERIFY(menu);
+    QVERIFY(!menu->isEnabled());
+
+    // a successful load records the absolute path
+    QTemporaryDir dir;
+    const QString vcd = dir.filePath("a.vcd");
+    QVERIFY(QFile::copy(samplePath(), vcd));
+    bool done = false;
+    win.openVcd(vcd, [&] { done = true; });
+    QTRY_VERIFY(done);
+    QCOMPARE(win.recentVcds(), QStringList{vcd});
+    QVERIFY(menu->isEnabled());
+
+    // newest first, no duplicates, capped
+    for (int i = 0; i < 7; ++i) win.addRecentVcd(dir.filePath(QString("f%1.vcd").arg(i)));
+    win.addRecentVcd(dir.filePath("f4.vcd"));
+    const QStringList list = win.recentVcds();
+    QCOMPARE(list.size(), MainWindow::kMaxRecentVcds);
+    QCOMPARE(list.first(), dir.filePath("f4.vcd"));
+    QCOMPARE(list.count(dir.filePath("f4.vcd")), 1);
+    QCOMPARE(list[1], dir.filePath("f6.vcd"));
+
+    // relative paths are stored absolute; list persists across windows
+    win.addRecentVcd("rel.vcd");
+    QCOMPARE(MainWindow().recentVcds().first(), QDir::current().filePath("rel.vcd"));
+
+    // menu: 5 files + separator + Clear Recent
+    QCOMPARE(menu->actions().size(), MainWindow::kMaxRecentVcds + 2);
+    menu->actions().last()->trigger();
+    QVERIFY(win.recentVcds().isEmpty());
+    QVERIFY(!menu->isEnabled());
+
+    // no recording when disabled
+    win.setRecordRecent(false);
+    done = false;
+    win.openVcd(vcd, [&] { done = true; });
+    QTRY_VERIFY(done);
+    QVERIFY(win.recentVcds().isEmpty());
 }
 
 QTEST_MAIN(TestViewer)

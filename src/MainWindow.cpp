@@ -15,9 +15,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressDialog>
+#include <QSettings>
 #include <QStatusBar>
 #include <QThread>
 #include <QTimer>
@@ -73,6 +75,10 @@ void MainWindow::createActions() {
         if (!p.isEmpty()) openVcd(p);
     });
     openVcdA->setShortcut(QKeySequence::Open);
+    recentMenu_ = file->addMenu("Open &Recent");
+    recentMenu_->setObjectName("recentMenu");
+    connect(recentMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentMenu);
+    rebuildRecentMenu();  // so the submenu starts out enabled/disabled correctly
     QAction* reloadA = file->addAction("&Reload VCD", this, [this] {
         if (!wave_->data()) return;
         const QJsonObject state = sessionJson({});
@@ -164,6 +170,58 @@ void MainWindow::updateStatus() {
     statusInfo_->setText(loadInfo_);
 }
 
+namespace {
+const char* const kRecentKey = "recentVcds";
+}
+
+QStringList MainWindow::recentVcds() const {
+    return QSettings().value(kRecentKey).toStringList().mid(0, kMaxRecentVcds);
+}
+
+void MainWindow::addRecentVcd(const QString& path) {
+    // Absolute but not canonical: keep the user's spelling (symlinks, case).
+    const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    QStringList list = recentVcds();
+    list.removeAll(abs);
+    list.prepend(abs);
+    QSettings().setValue(kRecentKey, list.mid(0, kMaxRecentVcds));
+    rebuildRecentMenu();
+}
+
+void MainWindow::clearRecentVcds() {
+    QSettings().remove(kRecentKey);
+    rebuildRecentMenu();
+}
+
+void MainWindow::rebuildRecentMenu() {
+    recentMenu_->clear();
+    const QStringList list = recentVcds();
+    recentMenu_->setEnabled(!list.isEmpty());
+    for (int i = 0; i < list.size(); ++i) {
+        const QString path = list[i];
+        // &1..&5 give keyboard accelerators; escape '&' in file names
+        const QString name = QFileInfo(path).fileName().replace('&', "&&");
+        QAction* a = recentMenu_->addAction(QString("&%1  %2").arg(i + 1).arg(name), this, [this, path] {
+            if (!QFileInfo::exists(path)) {
+                QMessageBox::warning(this, "File not found", path + "\n\nIt has been removed from the recent files list.");
+                QStringList l = recentVcds();
+                l.removeAll(path);
+                QSettings().setValue(kRecentKey, l);
+                rebuildRecentMenu();
+                return;
+            }
+            openVcd(path);
+        });
+        a->setToolTip(path);
+        a->setStatusTip(path);
+    }
+    if (!list.isEmpty()) {
+        recentMenu_->addSeparator();
+        recentMenu_->addAction("&Clear Recent", this, &MainWindow::clearRecentVcds);
+    }
+    recentMenu_->setToolTipsVisible(true);
+}
+
 void MainWindow::openPath(const QString& path, std::function<void()> then) {
     if (path.endsWith(".vcdsession", Qt::CaseInsensitive)) openSession(path, std::move(then));
     else openVcd(path, std::move(then));
@@ -216,6 +274,7 @@ void MainWindow::openVcd(const QString& path, std::function<void()> then) {
                         .arg(d->memoryBytes() / 1048576.0, 0, 'f', 1);
         qInfo("%s: %s", qPrintable(QFileInfo(path).fileName()), qPrintable(loadInfo_));
         setWindowTitle("Edgewise - " + QFileInfo(path).fileName());
+        if (recordRecent_) addRecentVcd(path);
         updateStatus();
         if (then) then();
     });

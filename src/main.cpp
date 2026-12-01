@@ -30,6 +30,8 @@ static void applyDarkTheme(QApplication& app) {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    app.setOrganizationName("Edgewise");
+    app.setOrganizationDomain("example.org");  // QSettings location; placeholder until there's a real domain
     app.setApplicationName("Edgewise");
     applyDarkTheme(app);
 
@@ -45,6 +47,7 @@ int main(int argc, char** argv) {
     if (int i = args.indexOf("--cursor"); i >= 0 && i + 1 < args.size()) { cursor = args[i + 1].toDouble(); args.remove(i, 2); }
 
     MainWindow win;
+    win.setRecordRecent(shot.isEmpty());
     win.resize(1500, 900);
     win.show();
 
