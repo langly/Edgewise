@@ -1,4 +1,4 @@
-# VCD Viewer (Qt 6)
+# Edgewise
 
 A fast waveform viewer for VCD (Value Change Dump) files, written in C++17 with Qt 6 Widgets.
 
@@ -9,13 +9,13 @@ Needs CMake 3.16+ and Qt 6.3+ (`apt install qt6-base-dev`, `brew install qt`, or
 ```
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release      # add -DCMAKE_PREFIX_PATH=<Qt dir> if needed
 cmake --build build -j
-./build/vcd_viewer sample/sample.vcd
-./build/vcd_viewer sample/demo.vcdsession            # opens a saved layout
+./build/edgewise sample/sample.vcd
+./build/edgewise sample/demo.vcdsession            # opens a saved layout
 ```
 
 Tests (built when Qt6 Test is available): `cd build && ctest --output-on-failure`
 
-Command line: `vcd_viewer [file.vcd | file.vcdsession] [--view T0 T1] [--cursor T] [--screenshot out.png]`
+Command line: `edgewise [file.vcd | file.vcdsession] [--view T0 T1] [--cursor T] [--screenshot out.png]`
 
 ## Features
 

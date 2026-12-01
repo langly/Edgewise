@@ -16,7 +16,7 @@ class QScrollBar;
 class QFontMetricsF;
 
 // Drag-and-drop format for signal indices ("3,17,42").
-inline constexpr const char* kSignalMime = "application/x-vcdviewer-signals";
+inline constexpr const char* kSignalMime = "application/x-edgewise-signals";
 QByteArray encodeSignalList(const QList<int>& sigs);
 QList<int> decodeSignalList(const QByteArray& bytes);
 

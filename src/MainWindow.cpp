@@ -52,7 +52,7 @@ MainWindow::MainWindow() {
     connect(wave_, &WaveView::markersChanged, this, &MainWindow::updateStatus);
 
     createActions();
-    setWindowTitle("VCD Viewer");
+    setWindowTitle("Edgewise");
     updateStatus();
 }
 
@@ -215,7 +215,7 @@ void MainWindow::openVcd(const QString& path, std::function<void()> then) {
                         .arg(ms / 1000.0, 0, 'f', 2)
                         .arg(d->memoryBytes() / 1048576.0, 0, 'f', 1);
         qInfo("%s: %s", qPrintable(QFileInfo(path).fileName()), qPrintable(loadInfo_));
-        setWindowTitle("VCD Viewer - " + QFileInfo(path).fileName());
+        setWindowTitle("Edgewise - " + QFileInfo(path).fileName());
         updateStatus();
         if (then) then();
     });

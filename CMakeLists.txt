@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(vcd_viewer CXX)
+project(edgewise CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -22,15 +22,15 @@ else()
     target_compile_options(vcd_core PRIVATE -Wall -Wextra)
 endif()
 
-add_executable(vcd_viewer src/main.cpp)
-target_link_libraries(vcd_viewer PRIVATE vcd_core)
+add_executable(edgewise src/main.cpp)
+target_link_libraries(edgewise PRIVATE vcd_core)
 # macOS needs a non-empty bundle identifier: without one the out-of-process
 # Open/Save panel refuses to show and QFileDialog returns an empty path at once.
-set_target_properties(vcd_viewer PROPERTIES
+set_target_properties(edgewise PROPERTIES
     WIN32_EXECUTABLE ON
     MACOSX_BUNDLE ON
-    MACOSX_BUNDLE_GUI_IDENTIFIER org.example.vcd-viewer
-    MACOSX_BUNDLE_BUNDLE_NAME "VCD Viewer"
+    MACOSX_BUNDLE_GUI_IDENTIFIER org.example.edgewise
+    MACOSX_BUNDLE_BUNDLE_NAME "Edgewise"
     MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1
     MACOSX_BUNDLE_BUNDLE_VERSION 0.1)
 

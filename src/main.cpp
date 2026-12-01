@@ -1,5 +1,5 @@
-// VCD Viewer (Qt 6)
-// Usage: vcd_viewer [file.vcd | file.vcdsession] [--view T0 T1] [--cursor T] [--screenshot out.png]
+// Edgewise: VCD waveform viewer (Qt 6)
+// Usage: edgewise [file.vcd | file.vcdsession] [--view T0 T1] [--cursor T] [--screenshot out.png]
 #include "MainWindow.h"
 #include "WaveView.h"
 
@@ -30,7 +30,7 @@ static void applyDarkTheme(QApplication& app) {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    app.setApplicationName("VCD Viewer");
+    app.setApplicationName("Edgewise");
     applyDarkTheme(app);
 
     QStringList args = app.arguments().mid(1);
