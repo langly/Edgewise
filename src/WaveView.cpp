@@ -954,21 +954,22 @@ void WaveView::keyPressEvent(QKeyEvent* e) {
         update();
         return;
     }
-    if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) && !rows_.empty()) {
-        int cur = -1;
-        for (int i = 0; i < int(rows_.size()); ++i)
-            if (rows_[size_t(i)].selected) { cur = i; if (e->key() == Qt::Key_Up) break; }
-        int next = std::clamp(cur + (e->key() == Qt::Key_Up ? -1 : 1), 0, int(rows_.size()) - 1);
-        clearSelection();
-        rows_[size_t(next)].selected = true;
-        anchorRow_ = next;
-        const int y = next * kRowH, visible = contentHeight() - kRulerH;
-        if (y < scrollY_) scrollY_ = y;
-        if (y + kRowH > scrollY_ + visible) scrollY_ = y + kRowH - visible;
-        update();
-        return;
-    }
     QWidget::keyPressEvent(e);
+}
+
+void WaveView::moveSelection(int delta) {
+    if (rows_.empty()) return;
+    int cur = -1;  // moving up starts from the first selected row, down from the last
+    for (int i = 0; i < int(rows_.size()); ++i)
+        if (rows_[size_t(i)].selected) { cur = i; if (delta < 0) break; }
+    const int next = std::clamp(cur + delta, 0, int(rows_.size()) - 1);
+    clearSelection();
+    rows_[size_t(next)].selected = true;
+    anchorRow_ = next;
+    const int y = next * kRowH, visible = contentHeight() - kRulerH;
+    if (y < scrollY_) scrollY_ = y;
+    if (y + kRowH > scrollY_ + visible) scrollY_ = y + kRowH - visible;
+    update();
 }
 
 void WaveView::contextMenuEvent(QContextMenuEvent* e) {

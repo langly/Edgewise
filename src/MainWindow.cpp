@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "ExpressionDialog.h"
+#include "SettingsDialog.h"
 #include "MarkerPanel.h"
 #include "SignalTree.h"
 #include "WaveView.h"
@@ -64,12 +65,19 @@ MainWindow::MainWindow() {
 void MainWindow::createActions() {
     // Single-key shortcuts only fire while the wave view has focus, so they
     // don't steal keys from the filter box or the marker table.
-    auto waveAction = [this](QMenu* menu, const QString& text, const QKeySequence& key, auto fn) {
-        QAction* a = menu->addAction(text, this, fn);
-        a->setShortcut(key);
+    // Every shortcut goes through bind() so the Settings window can list and change it.
+    auto waveAction = [this](QMenu* menu, const QString& id, const QString& text, QList<QKeySequence> keys, auto fn) {
+        QAction* a = menu ? menu->addAction(text, this, fn) : new QAction(text, this);
+        if (!menu) connect(a, &QAction::triggered, this, fn);
         a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
         wave_->addAction(a);
-        return a;
+        return bind(a, id, std::move(keys), "Wave view");
+    };
+    auto stdKeys = [](QKeySequence::StandardKey k) {
+        QList<QKeySequence> keys;
+        for (const QKeySequence& seq : QKeySequence::keyBindings(k))
+            if (seq[0].key() < Qt::Key_Back) keys << seq;  // skip dedicated media/launch keys (Open, Save, Refresh...)
+        return keys;
     };
 
     QMenu* file = menuBar()->addMenu("&File");
@@ -77,7 +85,7 @@ void MainWindow::createActions() {
         const QString p = QFileDialog::getOpenFileName(this, "Open VCD", {}, "VCD files (*.vcd);;All files (*)");
         if (!p.isEmpty()) openVcd(p);
     });
-    openVcdA->setShortcut(QKeySequence::Open);
+    bind(openVcdA, "openVcd", stdKeys(QKeySequence::Open));
     recentMenu_ = file->addMenu("Open &Recent");
     recentMenu_->setObjectName("recentMenu");
     connect(recentMenu_, &QMenu::aboutToShow, this, &MainWindow::rebuildRecentMenu);
@@ -87,13 +95,13 @@ void MainWindow::createActions() {
         const QJsonObject state = sessionJson({});
         openVcd(wave_->data()->path, [this, state] { applySession(state); });
     });
-    reloadA->setShortcut(QKeySequence::Refresh);
+    bind(reloadA, "reloadVcd", stdKeys(QKeySequence::Refresh));
     file->addSeparator();
     QAction* openSessA = file->addAction("Open &Session...", this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, "Open session", {}, "VCD sessions (*.vcdsession);;All files (*)");
         if (!p.isEmpty()) openSession(p);
     });
-    openSessA->setShortcut(QKeySequence("Ctrl+Shift+O"));
+    bind(openSessA, "openSession", {QKeySequence("Ctrl+Shift+O")});
     auto saveAs = [this] {
         if (!wave_->data()) return;
         QString p = QFileDialog::getSaveFileName(this, "Save session", sessionPath_, "VCD sessions (*.vcdsession)");
@@ -105,46 +113,54 @@ void MainWindow::createActions() {
         if (sessionPath_.isEmpty()) saveAs();
         else saveSession(sessionPath_);
     });
-    saveA->setShortcut(QKeySequence::Save);
-    file->addAction("Save Session &As...", this, saveAs)->setShortcut(QKeySequence("Ctrl+Shift+S"));
+    bind(saveA, "saveSession", stdKeys(QKeySequence::Save));
+    bind(file->addAction("Save Session &As...", this, saveAs), "saveSessionAs", {QKeySequence("Ctrl+Shift+S")});
     file->addSeparator();
-    file->addAction("&Quit", this, &QWidget::close)->setShortcut(QKeySequence::Quit);
+    QAction* settingsA = file->addAction("Se&ttings...", this, &MainWindow::openSettings);
+    settingsA->setMenuRole(QAction::PreferencesRole);  // macOS: application menu > Settings...
+    QList<QKeySequence> prefKeys = stdKeys(QKeySequence::Preferences);  // Cmd+, on macOS
+    if (prefKeys.isEmpty()) prefKeys << QKeySequence("Ctrl+,");           // no platform default elsewhere
+    bind(settingsA, "settings", prefKeys);
+    file->addSeparator();
+    bind(file->addAction("&Quit", this, &QWidget::close), "quit", stdKeys(QKeySequence::Quit));
 
     QMenu* view = menuBar()->addMenu("&View");
-    QAction* zin = waveAction(view, "Zoom &In", QKeySequence("+"), [this] { wave_->zoom(0.5); });
-    QAction* zin2 = new QAction(this);  // '=' as an unshifted alias for '+'
-    zin2->setShortcut(QKeySequence("="));
-    zin2->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    connect(zin2, &QAction::triggered, zin, &QAction::trigger);
-    wave_->addAction(zin2);
-    QAction* zout = waveAction(view, "Zoom &Out", QKeySequence("-"), [this] { wave_->zoom(2.0); });
-    QAction* zfit = waveAction(view, "Zoom to &Fit", QKeySequence("F"), [this] { wave_->fit(); });
+    // '=' is an unshifted alias for '+'
+    QAction* zin = waveAction(view, "zoomIn", "Zoom &In", {QKeySequence("+"), QKeySequence("=")}, [this] { wave_->zoom(0.5); });
+    QAction* zout = waveAction(view, "zoomOut", "Zoom &Out", {QKeySequence("-")}, [this] { wave_->zoom(2.0); });
+    QAction* zfit = waveAction(view, "zoomFit", "Zoom to &Fit", {QKeySequence("F")}, [this] { wave_->fit(); });
     view->addSeparator();
     QMenu* radix = view->addMenu("&Radix (selected rows)");
     radix->addAction("Hex", this, [this] { wave_->setRadixForSelected(Radix::Hex); });
     radix->addAction("Unsigned decimal", this, [this] { wave_->setRadixForSelected(Radix::Dec); });
     radix->addAction("Signed decimal", this, [this] { wave_->setRadixForSelected(Radix::Signed); });
     radix->addAction("Binary", this, [this] { wave_->setRadixForSelected(Radix::Bin); });
-    waveAction(view, "&Expand / Collapse Bits", QKeySequence("E"), [this] { wave_->toggleExpandSelected(); });
-    waveAction(view, "Re&move Selected Rows", QKeySequence::Delete, [this] { wave_->removeSelected(); });
-    waveAction(view, "Select &All Rows", QKeySequence::SelectAll, [this] { wave_->selectAll(); });
+    waveAction(view, "expand", "&Expand / Collapse Bits", {QKeySequence("E")}, [this] { wave_->toggleExpandSelected(); });
+    waveAction(view, "removeRows", "Re&move Selected Rows", stdKeys(QKeySequence::Delete), [this] { wave_->removeSelected(); });
+    waveAction(view, "selectAll", "Select &All Rows", stdKeys(QKeySequence::SelectAll), [this] { wave_->selectAll(); });
+    // not in a menu: only reachable by key (and listed in Settings)
+    waveAction(nullptr, "selectPrevRow", "Select Previous Row", {QKeySequence(Qt::Key_Up)}, [this] { wave_->moveSelection(-1); });
+    waveAction(nullptr, "selectNextRow", "Select Next Row", {QKeySequence(Qt::Key_Down)}, [this] { wave_->moveSelection(1); });
     view->addSeparator();
-    view->addAction("Add E&xpression...", this, [this] {
-        addExpressionDialog(wave_->rowAfterSelection(), wave_->selectionAsExpression());
-    })->setShortcut(QKeySequence("Ctrl+Shift+E"));
+    bind(view->addAction("Add E&xpression...", this,
+                         [this] { addExpressionDialog(wave_->rowAfterSelection(), wave_->selectionAsExpression()); }),
+         "addExpression", {QKeySequence("Ctrl+Shift+E")});
 
     QMenu* nav = menuBar()->addMenu("&Navigate");
-    QAction* prev = waveAction(nav, "&Previous Edge", QKeySequence(Qt::Key_Left), [this] { wave_->jumpEdge(false); });
-    QAction* next = waveAction(nav, "&Next Edge", QKeySequence(Qt::Key_Right), [this] { wave_->jumpEdge(true); });
-    QAction* mark = waveAction(nav, "Add &Marker at Cursor", QKeySequence("M"), [this] { wave_->addMarkerAtCursor(); });
-    nav->addAction("&Go to Time...", this, [this] {
+    QAction* prev = waveAction(nav, "prevEdge", "&Previous Edge", {QKeySequence(Qt::Key_Left), QKeySequence("<")},
+                               [this] { wave_->jumpEdge(false); });
+    QAction* next = waveAction(nav, "nextEdge", "&Next Edge", {QKeySequence(Qt::Key_Right), QKeySequence(">")},
+                               [this] { wave_->jumpEdge(true); });
+    QAction* mark = waveAction(nav, "addMarker", "Add &Marker at Cursor", {QKeySequence("M")}, [this] { wave_->addMarkerAtCursor(); });
+    QAction* gotoA = nav->addAction("&Go to Time...", this, [this] {
         if (!wave_->data()) return;
         bool ok = false;
         const QString s = QInputDialog::getText(this, "Go to time", "Time:", QLineEdit::Normal,
                                                 QString::number(std::max(0.0, wave_->cursorTime()), 'f', 0), &ok);
         const double t = s.toDouble(&ok);
         if (ok && t >= 0) wave_->setCursorTime(t, true);
-    })->setShortcut(QKeySequence("Ctrl+G"));
+    });
+    bind(gotoA, "gotoTime", {QKeySequence("Ctrl+G")});
 
     QToolBar* tb = addToolBar("Main");
     tb->setObjectName("toolbar");
@@ -161,6 +177,68 @@ void MainWindow::createActions() {
     tb->addAction(prev);
     tb->addAction(next);
     tb->addAction(mark);
+
+    applySavedShortcuts();
+}
+
+// ---------------------------------------------------------------- shortcuts
+
+namespace {
+const char* const kShortcutGroup = "shortcuts";
+QStringList toStrings(const QList<QKeySequence>& keys) {
+    QStringList out;
+    for (const auto& k : keys) out << k.toString(QKeySequence::PortableText);
+    return out;
+}
+QList<QKeySequence> fromStrings(const QStringList& strings) {
+    QList<QKeySequence> out;
+    for (const auto& s : strings)
+        if (QKeySequence k(s, QKeySequence::PortableText); !k.isEmpty()) out << k;
+    return out;
+}
+}  // namespace
+
+QAction* MainWindow::bind(QAction* a, const QString& id, QList<QKeySequence> defaults, const QString& scope) {
+    a->setObjectName(id);
+    a->setShortcuts(defaults);
+    QString label = a->text();
+    label.remove('&');
+    if (label.endsWith("...")) label.chop(3);
+    bindings_.push_back({id, label, scope, a, std::move(defaults)});
+    return a;
+}
+
+void MainWindow::applySavedShortcuts() {
+    QSettings st;
+    st.beginGroup(kShortcutGroup);
+    for (const Binding& b : bindings_)
+        if (st.contains(b.id)) b.action->setShortcuts(fromStrings(st.value(b.id).toStringList()));
+}
+
+std::vector<ShortcutEntry> MainWindow::shortcutEntries() const {
+    std::vector<ShortcutEntry> out;
+    for (const Binding& b : bindings_) out.push_back({b.id, b.label, b.scope, b.action->shortcuts(), b.defaults, true});
+    // fixed keys handled inside widgets, listed for reference
+    out.push_back({"cancelZoom", "Cancel zoom box (while dragging)", "Wave view", {QKeySequence(Qt::Key_Escape)}, {}, false});
+    out.push_back({"removeMarker", "Remove selected marker", "Marker table", QKeySequence::keyBindings(QKeySequence::Delete), {}, false});
+    return out;
+}
+
+void MainWindow::setShortcuts(const std::vector<ShortcutEntry>& entries) {
+    QSettings st;
+    st.beginGroup(kShortcutGroup);
+    for (const ShortcutEntry& e : entries) {
+        auto it = std::find_if(bindings_.begin(), bindings_.end(), [&](const Binding& b) { return b.id == e.id; });
+        if (it == bindings_.end()) continue;  // fixed entry
+        it->action->setShortcuts(e.current);
+        if (e.current == it->defaults) st.remove(e.id);  // only overrides are stored
+        else st.setValue(e.id, toStrings(e.current));
+    }
+}
+
+void MainWindow::openSettings() {
+    SettingsDialog dlg(shortcutEntries(), this);
+    if (dlg.exec() == QDialog::Accepted) setShortcuts(dlg.entries());
 }
 
 void MainWindow::updateStatus() {

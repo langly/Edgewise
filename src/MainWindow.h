@@ -1,6 +1,7 @@
 #pragma once
 #include "Expr.h"
 #include "VcdData.h"
+#include "SettingsDialog.h"
 #include "WaveView.h"
 
 #include <QJsonObject>
@@ -31,6 +32,10 @@ public:
     bool addExpression(const QString& name, const QString& text, int insertAt = -1, std::function<void()> then = {});
     WaveView* wave() const { return wave_; }
 
+    // Keyboard shortcuts: every rebindable action plus fixed ones (editable = false).
+    std::vector<ShortcutEntry> shortcutEntries() const;
+    void setShortcuts(const std::vector<ShortcutEntry>& entries);  // applies and saves overrides in QSettings
+
     // Recently opened VCD files (absolute paths, newest first), kept in QSettings.
     static constexpr int kMaxRecentVcds = 5;
     QStringList recentVcds() const;
@@ -41,6 +46,14 @@ public:
 
 private:
     void createActions();
+    struct Binding {
+        QString id, label, scope;
+        QAction* action;
+        QList<QKeySequence> defaults;
+    };
+    QAction* bind(QAction* a, const QString& id, QList<QKeySequence> defaults, const QString& scope = "Window");
+    void applySavedShortcuts();
+    void openSettings();
     void updateStatus();
     void rebuildRecentMenu();
     QJsonObject sessionJson(const QString& relativeTo) const;
@@ -71,5 +84,6 @@ private:
     QString loadInfo_;
     bool loading_ = false;
     QPointer<ExpressionDialog> exprDialog_;
+    std::vector<Binding> bindings_;
     bool recordRecent_ = true;
 };

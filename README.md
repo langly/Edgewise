@@ -60,9 +60,12 @@ interfere with typing in the filter box or marker table; click the waves first)
 | Pan | Drag in the waves, horizontal wheel, or the bottom scrollbar (stays within 0 and the end of the dump) |
 | Scroll rows | Wheel over the names, Shift+wheel, or the right scrollbar |
 | Place cursor | Click in the waves |
-| Next / previous edge | Right / Left (on selected rows, or all rows if none selected) |
+| Next / previous edge | Right / Left, or `>` / `<` (on selected rows, or all rows if none selected) |
 | Go to time | Ctrl+G |
 | Add marker at cursor | `M` (or right-click > Add marker here) |
+
+All keyboard shortcuts can be changed in File > Settings (on macOS: Edgewise > Settings, Cmd+,).
+Each action has a shortcut and an alternate; clashes are flagged, and Restore Defaults resets them.
 
 **Markers** panel: rename or retime markers inline, see cursor-to-marker and marker-to-marker
 deltas, double-click a delta to jump there. The status bar shows the delta from the nearest
@@ -99,6 +102,7 @@ src/VcdData.*      parser + compact storage (Signal, Data, extractBit)
 src/ValueFormat.*  radix formatting and x/z classification
 src/Expr.*         custom expressions: parser + 4-state evaluator producing a Signal
 src/ExpressionDialog.*  add/edit expression dialog (completion, live errors)
+src/SettingsDialog.*    settings window (keyboard shortcuts)
 src/WaveView.*     the waveform widget (rendering, selection, drag/drop, markers, navigation)
 src/SignalTree.*   scope tree + filter, drag source
 src/MarkerPanel.*  marker table

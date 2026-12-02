@@ -3,6 +3,7 @@
 #include "Expr.h"
 #include "ExpressionDialog.h"
 #include "MainWindow.h"
+#include "SettingsDialog.h"
 #include "ValueFormat.h"
 #include "VcdData.h"
 #include "WaveView.h"
@@ -118,6 +119,8 @@ private Q_SLOTS:
     void exprEval();
     void exprOnSample();
     void exprDialog();
+    void edgeKeys();
+    void shortcutSettings();
 
 private:
     QTemporaryDir settingsDir_;
@@ -743,6 +746,90 @@ void TestViewer::exprDialog() {
     w.updateExpression(0, {"low", "pc[1:0]", evalExpr(*d, "pc[1:0]")});
     QCOMPARE(int(w.rows().size()), 3);
     QVERIFY(!w.rows()[1].expanded);
+}
+
+void TestViewer::edgeKeys() {
+    QTemporaryDir dir;
+    const QString vcd = dir.filePath("k.vcd");
+    QVERIFY(QFile::copy(samplePath(), vcd));
+    MainWindow win;
+    bool loaded = false;
+    win.openVcd(vcd, [&] { loaded = true; });
+    QTRY_VERIFY(loaded);
+    auto* next = win.findChild<QAction*>("nextEdge");
+    auto* prev = win.findChild<QAction*>("prevEdge");
+    QVERIFY(next && prev);
+    QVERIFY(next->shortcuts().contains(QKeySequence(">")) && next->shortcuts().contains(QKeySequence(Qt::Key_Right)));
+    QVERIFY(prev->shortcuts().contains(QKeySequence("<")) && prev->shortcuts().contains(QKeySequence(Qt::Key_Left)));
+
+    // real key presses on the focused wave view
+    win.show();
+    QVERIFY(QTest::qWaitForWindowActive(&win));
+    WaveView* w = win.wave();
+    w->setFocus();
+    w->selectAll();
+    w->removeSelected();
+    w->addSignals({0});  // clk, selected
+    w->setCursorTime(0);
+    // Send '<' / '>' without Shift: on real platforms Qt's key mapper also tries the
+    // unshifted combination (as it does for '+'), but the offscreen platform doesn't.
+    QTest::keyClick(w, Qt::Key_Greater);
+    const double first = w->cursorTime();
+    QVERIFY(first > 0);
+    QTest::keyClick(w, Qt::Key_Greater);
+    QVERIFY(w->cursorTime() > first);
+    QTest::keyClick(w, Qt::Key_Less);
+    QCOMPARE(w->cursorTime(), first);
+    // Up/Down move the selection (now rebindable actions)
+    w->addSignals({1, 2});
+    QTest::keyClick(w, Qt::Key_Up);  // from the first selected row (1) up to 0
+    QVERIFY(w->rows()[0].selected && !w->rows()[1].selected && !w->rows()[2].selected);
+    QTest::keyClick(w, Qt::Key_Down);
+    QTest::keyClick(w, Qt::Key_Down);
+    QVERIFY(w->rows()[2].selected && !w->rows()[0].selected);
+}
+
+void TestViewer::shortcutSettings() {
+    QSettings().remove("shortcuts");
+    {
+        MainWindow win;
+        std::vector<ShortcutEntry> entries = win.shortcutEntries();
+        auto row = [&](const char* id) {
+            for (int i = 0; i < int(entries.size()); ++i)
+                if (entries[size_t(i)].id == id) return i;
+            return -1;
+        };
+        QVERIFY(row("nextEdge") >= 0 && row("settings") >= 0 && row("selectNextRow") >= 0);
+        QVERIFY(row("cancelZoom") >= 0 && !entries[size_t(row("cancelZoom"))].editable);
+
+        SettingsDialog dlg(entries);
+        QVERIFY2(dlg.canAccept(), qPrintable(dlg.conflictText()));  // defaults don't clash
+        dlg.setShortcut(row("zoomFit"), 0, QKeySequence("M"));      // clashes with Add Marker
+        QVERIFY(!dlg.canAccept());
+        QVERIFY(dlg.conflictText().contains("Add Marker at Cursor"));
+        dlg.setShortcut(row("addMarker"), 0, QKeySequence("N"));
+        QVERIFY(dlg.canAccept());
+        dlg.setShortcut(row("removeRows"), 1, QKeySequence("X"));  // a second key for an action
+        // Delete in the marker table and in the wave view don't clash (different widgets)
+        QVERIFY(dlg.canAccept());
+        win.setShortcuts(dlg.entries());
+        QCOMPARE(win.findChild<QAction*>("addMarker")->shortcuts(), QList<QKeySequence>{QKeySequence("N")});
+        QVERIFY(win.findChild<QAction*>("removeRows")->shortcuts().contains(QKeySequence("X")));
+        QVERIFY(QSettings().contains("shortcuts/addMarker"));
+        QVERIFY(!QSettings().contains("shortcuts/nextEdge"));  // unchanged: not stored
+
+        dlg.restoreDefaults();
+        QCOMPARE(dlg.entries()[size_t(row("zoomFit"))].current, QList<QKeySequence>{QKeySequence("F")});
+    }
+    {
+        MainWindow win;  // overrides are loaded at startup
+        QCOMPARE(win.findChild<QAction*>("zoomFit")->shortcuts(), QList<QKeySequence>{QKeySequence("M")});
+        SettingsDialog dlg(win.shortcutEntries());
+        dlg.restoreDefaults();
+        win.setShortcuts(dlg.entries());
+        QVERIFY(!QSettings().contains("shortcuts/zoomFit"));  // back to defaults: override removed
+        QCOMPARE(win.findChild<QAction*>("zoomFit")->shortcuts(), QList<QKeySequence>{QKeySequence("F")});
+    }
 }
 
 QTEST_MAIN(TestViewer)

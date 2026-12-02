@@ -15,7 +15,8 @@ add_library(vcd_core STATIC
     src/VcdData.cpp src/VcdData.h
     src/ValueFormat.cpp src/ValueFormat.h
     src/Expr.cpp src/Expr.h
-    src/ExpressionDialog.cpp src/ExpressionDialog.h)
+    src/ExpressionDialog.cpp src/ExpressionDialog.h
+    src/SettingsDialog.cpp src/SettingsDialog.h)
 target_include_directories(vcd_core PUBLIC src)
 target_link_libraries(vcd_core PUBLIC Qt6::Widgets)
 if(MSVC)

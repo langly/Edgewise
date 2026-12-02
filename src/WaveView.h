@@ -65,6 +65,7 @@ public:
     void setRadixForSelected(Radix r);
     void toggleExpandSelected();
     void selectAll();
+    void moveSelection(int delta);  // select the row delta steps from the current one (Up/Down)
     bool hasSelection() const;
 
     // expressions
