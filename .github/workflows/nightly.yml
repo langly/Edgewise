@@ -1,0 +1,154 @@
+name: Nightly
+
+# Builds packaged binaries every night and publishes them to a rolling
+# "nightly" pre-release (the tag is moved to the built commit each time).
+# Scheduled runs are skipped when nothing has been committed since the last nightly.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'   # 03:00 UTC
+  workflow_dispatch:       # manual run from the Actions tab (always builds)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.10.*'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+          echo "last nightly: ${last:-none}, current: ${GITHUB_SHA}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [ "$last" != "$GITHUB_SHA" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-22.04   # older glibc so the AppImage runs on more distros
+          - name: macos
+            os: macos-latest
+          - name: windows
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
+
+      - name: Configure
+        shell: bash
+        run: |
+          extra=()
+          # Qt's macOS binaries are universal, so build for both Apple Silicon and Intel.
+          if [ "$RUNNER_OS" = "macOS" ]; then extra+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"); fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${extra[@]}"
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Release --output-on-failure --no-tests=error
+
+      - name: Package (Linux AppImage)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'   # runners have no FUSE
+        run: |
+          base=https://github.com/linuxdeploy
+          wget -q $base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q $base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable build/edgewise \
+            --desktop-file packaging/edgewise.desktop \
+            --icon-file packaging/edgewise.svg \
+            --plugin qt --output appimage
+          mkdir -p dist
+          mv Edgewise*.AppImage dist/Edgewise-nightly-linux-x86_64.AppImage
+
+      - name: Package (macOS dmg)
+        if: runner.os == 'macOS'
+        run: |
+          macdeployqt build/edgewise.app -codesign=-   # ad-hoc signature; not notarized
+          mkdir -p dist staging
+          cp -R build/edgewise.app staging/Edgewise.app
+          ln -s /Applications staging/Applications
+          hdiutil create -volname Edgewise -srcfolder staging -format UDZO dist/Edgewise-nightly-macos.dmg
+
+      - name: Package (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force staging/Edgewise, dist | Out-Null
+          Copy-Item build/Release/edgewise.exe staging/Edgewise/
+          windeployqt --release --no-translations staging/Edgewise/edgewise.exe
+          # MSVC runtime, so it starts on machines without the VC++ redistributable
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item "$env:WINDIR/System32/$dll" staging/Edgewise/
+          }
+          Compress-Archive -Path staging/Edgewise -DestinationPath dist/Edgewise-nightly-windows-x64.zip
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: edgewise-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          notes="Automated build of ${GITHUB_SHA::7} ($(date -u +%Y-%m-%d)). Untested beyond CI; may be unstable.
+
+          - **macOS** (Apple Silicon and Intel): not notarized. If macOS refuses to open it, use System Settings > Privacy & Security > Open Anyway, or run \`xattr -dr com.apple.quarantine /Applications/Edgewise.app\`.
+          - **Windows**: unzip and run \`edgewise.exe\`.
+          - **Linux**: \`chmod +x\` the AppImage and run it."
+          gh release create nightly dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "Nightly build" --notes "$notes"

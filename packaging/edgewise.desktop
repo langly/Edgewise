@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Edgewise
+Comment=VCD waveform viewer
+Exec=edgewise %f
+Icon=edgewise
+Terminal=false
+Categories=Development;Electronics;
