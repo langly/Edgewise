@@ -1,6 +1,9 @@
 #include "WaveView.h"
 
+#include "Expr.h"
+
 #include <QContextMenuEvent>
+#include <QDrag>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMimeData>
@@ -101,6 +104,7 @@ void WaveView::setData(std::shared_ptr<const vcd::Data> d) {
     data_ = std::move(d);
     bitCache_.clear();
     rows_.clear();
+    exprs_.clear();
     markers_.clear();
     cursor_ = -1;
     scrollY_ = 0;
@@ -110,10 +114,15 @@ void WaveView::setData(std::shared_ptr<const vcd::Data> d) {
     rowsEdited();
 }
 
+const vcd::Signal& WaveView::baseSignal(const Row& r) const {
+    if (r.isExpr()) return *exprs_[size_t(r.expr)].sig;
+    return data_->sigs[size_t(r.sig)];
+}
+
 const vcd::Signal& WaveView::rowSignal(const Row& r) const {
-    const vcd::Signal& s = data_->sigs[size_t(r.sig)];
+    const vcd::Signal& s = baseSignal(r);
     if (r.bit < 0) return s;
-    auto& slot = bitCache_[{r.sig, r.bit}];
+    auto& slot = bitCache_[{r.isExpr() ? -(r.expr + 2) : r.sig, r.bit}];  // expressions use negative keys
     if (!slot) slot = std::make_unique<vcd::Signal>(vcd::extractBit(s, r.bit));
     return *slot;
 }
@@ -131,8 +140,10 @@ void WaveView::setRows(std::vector<Row> rows) {
             rows_.push_back(Row{-1, -1, Radix::Hex, false, r.selected, r.label});
             continue;
         }
-        if (size_t(r.sig) >= data_->sigs.size()) continue;
-        if (r.bit >= data_->sigs[size_t(r.sig)].width) continue;
+        if (r.isExpr() ? (size_t(r.expr) >= exprs_.size() || !exprs_[size_t(r.expr)].sig)
+                       : size_t(r.sig) >= data_->sigs.size())
+            continue;
+        if (r.bit >= baseSignal(r).width) continue;
         rows_.push_back(r);
     }
     rowsEdited();
@@ -147,6 +158,95 @@ void WaveView::addSignals(const QList<int>& sigs, int insertAt) {
     if (insertAt < 0 || insertAt > int(rows_.size())) insertAt = int(rows_.size());
     rows_.insert(rows_.begin() + insertAt, add.begin(), add.end());
     rowsEdited();
+}
+
+void WaveView::setExpressions(std::vector<Expression> e) {
+    exprs_ = std::move(e);
+    bitCache_.clear();
+}
+
+int WaveView::addExpression(Expression e, int insertAt) {
+    if (!data_ || !e.sig) return -1;
+    exprs_.push_back(std::move(e));
+    const int idx = int(exprs_.size()) - 1;
+    clearSelection();
+    if (insertAt < 0 || insertAt > int(rows_.size())) insertAt = int(rows_.size());
+    Row r;
+    r.expr = idx;
+    r.selected = true;
+    rows_.insert(rows_.begin() + insertAt, r);
+    anchorRow_ = insertAt;
+    rowsEdited();
+    return idx;
+}
+
+void WaveView::updateExpression(int i, Expression e) {
+    if (i < 0 || i >= int(exprs_.size()) || !e.sig) return;
+    const bool widthChanged = !exprs_[size_t(i)].sig || exprs_[size_t(i)].sig->width != e.sig->width;
+    exprs_[size_t(i)] = std::move(e);
+    bitCache_.clear();
+    if (widthChanged) {  // bit rows no longer match: collapse
+        rows_.erase(std::remove_if(rows_.begin(), rows_.end(), [i](const Row& r) { return r.expr == i && r.bit >= 0; }),
+                    rows_.end());
+        for (auto& r : rows_)
+            if (r.expr == i) r.expanded = false;
+    }
+    rowsEdited();
+}
+
+QString WaveView::selectionAsExpression() const {
+    QStringList parts;
+    if (!data_) return {};
+    for (const auto& r : rows_) {
+        if (!r.selected || r.isSpacer()) continue;
+        QString ref = r.isExpr() ? "(" + exprs_[size_t(r.expr)].text + ")" : vcd::exprReference(*data_, r.sig);
+        if (r.bit >= 0) ref += QString("[%1]").arg(r.bit);
+        parts << ref;
+    }
+    return parts.join(" & ");
+}
+
+QMimeData* WaveView::selectionMimeData() const {
+    const QString text = selectionAsExpression();
+    if (text.isEmpty()) return nullptr;
+    auto* mime = new QMimeData;
+    mime->setText(text);
+    return mime;
+}
+
+void WaveView::startExternalDrag() {
+    drag_ = Drag::None;  // QDrag::exec swallows the release, so end the reorder now
+    dropIndex_ = -1;
+    update();
+    QMimeData* mime = selectionMimeData();
+    if (!mime) return;  // only spacers selected
+    // small label under the pointer showing what will be dropped
+    const QFontMetrics fm(font());
+    const QString label = fm.elidedText(mime->text(), Qt::ElideRight, 400);
+    const qreal dpr = devicePixelRatioF();
+    QPixmap pix(QSize(fm.horizontalAdvance(label) + 12, fm.height() + 6) * dpr);
+    pix.setDevicePixelRatio(dpr);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(palette().color(QPalette::Highlight));
+    p.setPen(Qt::NoPen);
+    p.drawRoundedRect(QRectF(0, 0, pix.width() / dpr, pix.height() / dpr), 4, 4);
+    p.setPen(palette().color(QPalette::HighlightedText));
+    p.setFont(font());
+    p.drawText(QRectF(6, 3, fm.horizontalAdvance(label) + 1, fm.height()), label);
+    p.end();
+    auto* drag = new QDrag(this);
+    drag->setMimeData(mime);
+    drag->setPixmap(pix);
+    drag->setHotSpot(QPoint(-8, -8));
+    drag->exec(Qt::CopyAction);
+}
+
+int WaveView::rowAfterSelection() const {
+    for (int i = int(rows_.size()) - 1; i >= 0; --i)
+        if (rows_[size_t(i)].selected) return i + 1;
+    return int(rows_.size());
 }
 
 void WaveView::insertSpacer(int index, const QString& label) {
@@ -194,28 +294,28 @@ void WaveView::toggleExpand(int row) {
     if (row < 0 || row >= int(rows_.size())) return;
     const Row r = rows_[size_t(row)];
     if (r.isSpacer()) return;
-    const vcd::Signal& s = data_->sigs[size_t(r.sig)];
+    const vcd::Signal& s = baseSignal(r);
     if (r.bit >= 0 || s.kind != vcd::Kind::Bits || s.width < 2) return;
     if (r.expanded) {
         rows_[size_t(row)].expanded = false;
         rows_.erase(std::remove_if(rows_.begin(), rows_.end(),
-                                   [&](const Row& x) { return x.sig == r.sig && x.bit >= 0; }),
+                                   [&](const Row& x) { return x.sameSource(r) && x.bit >= 0; }),
                     rows_.end());
     } else {
         rows_[size_t(row)].expanded = true;
         std::vector<Row> bits;
-        for (int b = s.width - 1; b >= 0; --b) bits.push_back(Row{r.sig, b, Radix::Hex, false, false, {}});
+        for (int b = s.width - 1; b >= 0; --b) bits.push_back(Row{r.sig, b, Radix::Hex, false, false, {}, r.expr});
         rows_.insert(rows_.begin() + row + 1, bits.begin(), bits.end());
     }
 }
 
 void WaveView::toggleExpandSelected() {
-    std::vector<int> sigs;
+    std::vector<Row> sources;
     for (const auto& r : rows_)
-        if (r.selected && r.bit < 0 && !r.isSpacer()) sigs.push_back(r.sig);
-    for (int sig : sigs)
+        if (r.selected && r.bit < 0 && !r.isSpacer()) sources.push_back(r);
+    for (const Row& src : sources)
         for (size_t i = 0; i < rows_.size(); ++i)
-            if (rows_[i].sig == sig && rows_[i].bit < 0) { toggleExpand(int(i)); break; }
+            if (rows_[i].sameSource(src) && rows_[i].bit < 0) { toggleExpand(int(i)); break; }
     rowsEdited();
 }
 
@@ -251,9 +351,10 @@ void WaveView::moveSelectedTo(int index) {
 
 QString WaveView::rowLabel(const Row& r) const {
     if (r.isSpacer()) return r.label;
+    if (r.isExpr() && r.bit >= 0) return QString("    %1[%2]").arg(exprs_[size_t(r.expr)].label()).arg(r.bit);
     if (r.bit >= 0) return "    " + QString::fromStdString(rowSignal(r).leaf);
-    const vcd::Signal& s = data_->sigs[size_t(r.sig)];
-    QString name = QString::fromStdString(s.name);
+    const vcd::Signal& s = baseSignal(r);
+    QString name = r.isExpr() ? QString(QChar(0x0192)) + " " + exprs_[size_t(r.expr)].label() : QString::fromStdString(s.name);
     if (s.kind == vcd::Kind::Bits && s.width > 1) name.prepend(r.expanded ? "- " : "+ ");
     return name;
 }
@@ -792,6 +893,10 @@ void WaveView::mouseMoveEvent(QMouseEvent* e) {
             break;
         default: break;
     }
+    if (drag_ == Drag::Reorder && !rect().contains(pos)) {
+        startExternalDrag();  // left the view: drag the rows out as expression text
+        return;
+    }
     if (drag_ == Drag::Reorder) {
         dropIndex_ = insertionIndexAt(pos.y());
         update();
@@ -831,6 +936,11 @@ void WaveView::mouseDoubleClickEvent(QMouseEvent* e) {
         if (r >= 0 && rows_[size_t(r)].isSpacer()) {
             drag_ = Drag::None;
             promptRenameSpacer(r);
+            return;
+        }
+        if (r >= 0 && rows_[size_t(r)].isExpr() && rows_[size_t(r)].bit < 0) {
+            drag_ = Drag::None;
+            Q_EMIT editExpressionRequested(rows_[size_t(r)].expr);
             return;
         }
         toggleExpand(r);
@@ -876,6 +986,12 @@ void WaveView::contextMenuEvent(QContextMenuEvent* e) {
         if (r >= 0 && rows_[size_t(r)].isSpacer())
             menu.addAction("Rename spacer...", this, [this, r] { promptRenameSpacer(r); });
         menu.addAction(r >= 0 ? "Add spacer above..." : "Add spacer...", this, [this, r] { promptInsertSpacer(r); });
+        menu.addAction("Add expression...", this,
+                       [this] { Q_EMIT addExpressionRequested(rowAfterSelection(), selectionAsExpression()); });
+        if (r >= 0 && rows_[size_t(r)].isExpr()) {
+            const int ex = rows_[size_t(r)].expr;
+            menu.addAction("Edit expression...", this, [this, ex] { Q_EMIT editExpressionRequested(ex); });
+        }
         if (!hasSelection()) {
             menu.exec(e->globalPos());
             return;
@@ -895,7 +1011,7 @@ void WaveView::contextMenuEvent(QContextMenuEvent* e) {
         }
         const bool canExpand = std::any_of(rows_.begin(), rows_.end(), [&](const Row& x) {
             if (x.isSpacer()) return false;
-            const auto& s = data_->sigs[size_t(x.sig)];
+            const auto& s = baseSignal(x);
             return x.selected && x.bit < 0 && s.kind == vcd::Kind::Bits && s.width > 1;
         });
         if (canExpand) menu.addAction("Expand / collapse bits", this, [this] { toggleExpandSelected(); });

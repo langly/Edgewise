@@ -1,11 +1,15 @@
 // Automated checks for parser, formatting, WaveView interactions and sessions.
 // Run with QT_QPA_PLATFORM=offscreen from the sample/ directory.
+#include "Expr.h"
+#include "ExpressionDialog.h"
 #include "MainWindow.h"
 #include "ValueFormat.h"
 #include "VcdData.h"
 #include "WaveView.h"
 
+#include <QAction>
 #include <QFile>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QSettings>
@@ -36,6 +40,62 @@ void sendMouse(QWidget* w, QEvent::Type type, QPoint pos, Qt::MouseButtons butto
     QApplication::sendEvent(w, &e);
 }
 
+// Signal with several changes; values are MSB-first strings of 0/1/x/z.
+vcd::Signal makeSig(const std::string& scope, const std::string& leaf, int width,
+                    const std::vector<std::pair<uint64_t, const char*>>& changes) {
+    vcd::Signal s;
+    s.scope = scope;
+    s.leaf = leaf;
+    s.name = scope.empty() ? leaf : scope + "." + leaf;
+    s.width = width;
+    s.stride = uint32_t((width + 3) / 4);
+    for (const auto& [t, bits] : changes) {
+        s.times.push_back(t);
+        const vcd::Signal one = makeBus(width, bits);
+        s.data.insert(s.data.end(), one.data.begin(), one.data.end());
+    }
+    return s;
+}
+
+// Value of s at time t as an MSB-first 0/1/x/z string ("-" before the first change).
+std::string valueAt(const vcd::Signal& s, uint64_t t) {
+    const size_t i = s.indexAt(t);
+    if (i == vcd::npos) return "-";
+    std::string out;
+    for (int k = s.width - 1; k >= 0; --k) out += "01xz"[s.bit(i, k)];
+    return out;
+}
+
+// a, b, c: 1 bit; bus: 8 bits; two signals with leaf "v"; a real.
+std::shared_ptr<vcd::Data> exprData() {
+    auto d = std::make_shared<vcd::Data>();
+    d->endTime = 40;
+    d->sigs.push_back(makeSig("top", "a", 1, {{0, "0"}, {10, "1"}, {20, "x"}, {30, "z"}}));
+    d->sigs.push_back(makeSig("top", "b", 1, {{0, "1"}, {15, "0"}, {25, "1"}}));
+    d->sigs.push_back(makeSig("top.u", "bus [7:0]", 8, {{0, "00001111"}, {10, "11111111"}, {20, "000000x1"}}));
+    d->sigs.push_back(makeSig("top.x", "v", 1, {{0, "0"}}));
+    d->sigs.push_back(makeSig("top.y", "v", 1, {{0, "1"}}));
+    vcd::Signal r;
+    r.scope = "top";
+    r.leaf = r.name = "r";
+    r.name = "top.r";
+    r.kind = vcd::Kind::Real;
+    r.width = 64;
+    r.stride = 8;
+    d->sigs.push_back(r);
+    return d;
+}
+
+std::shared_ptr<vcd::Signal> evalExpr(const vcd::Data& d, const QString& text) {
+    vcd::ExprError err;
+    auto e = vcd::compileExpr(text, d, &err);
+    if (!e) {
+        qWarning("compile '%s': %s", qPrintable(text), qPrintable(err.message));
+        return nullptr;
+    }
+    return vcd::evaluateExpr(*e, d, text.toStdString(), nullptr);
+}
+
 int rowY(int row) { return 26 + row * 24 + 12; }  // kRulerH + row * kRowH + half a row
 }  // namespace
 
@@ -54,6 +114,10 @@ private Q_SLOTS:
     void viewClampAndZoomBox();
     void spacers();
     void recentFiles();
+    void exprParse();
+    void exprEval();
+    void exprOnSample();
+    void exprDialog();
 
 private:
     QTemporaryDir settingsDir_;
@@ -246,6 +310,13 @@ void TestViewer::sessionRoundTrip() {
     w->setView(100, 900);
     w->setCursorTime(333);
     w->addMarker(250);
+    bool added = false;
+    QVERIFY(!win.addExpression("bad", "valid &"));
+    QVERIFY(win.addExpression("flags", "{valid, irq}", -1, [&] { added = true; }));
+    QTRY_VERIFY(added);  // the new expression row is the only selected row
+    w->setRadixForSelected(Radix::Bin);
+    w->toggleExpandSelected();
+    QCOMPARE(int(w->rows().size()), 11);  // + expression row and its 2 bits
     const QString s1 = dir.filePath("a.vcdsession"), s2 = dir.filePath("b.vcdsession");
     QVERIFY(win.saveSession(s1));
 
@@ -257,12 +328,34 @@ void TestViewer::sessionRoundTrip() {
     QFile a(s1), b(s2);
     QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
     QCOMPARE(b.readAll(), a.readAll());
-    QCOMPARE(int(win2.wave()->rows().size()), 8);  // spacer, pc, irq, state + 3 bits, empty spacer
+    QCOMPARE(int(win2.wave()->rows().size()), 11);  // spacer, pc, irq, state + 3 bits, empty spacer, flags + 2 bits
     QVERIFY(win2.wave()->rows()[0].isSpacer());
     QCOMPARE(win2.wave()->rows()[0].label, QString("Control path"));
     QVERIFY(win2.wave()->rows()[7].isSpacer());
     QCOMPARE(win2.wave()->rows()[1].radix, Radix::Signed);
     QCOMPARE(win2.wave()->cursorTime(), 333.0);
+    // expression row: name, text, radix and expansion survive the round trip
+    const WaveView* w2 = win2.wave();
+    QCOMPARE(int(w2->expressions().size()), 1);
+    QCOMPARE(w2->expressions()[0].name, QString("flags"));
+    QCOMPARE(w2->expressions()[0].text, QString("{valid, irq}"));
+    QVERIFY(w2->expressions()[0].sig);
+    QVERIFY(w2->rows()[8].isExpr());
+    QCOMPARE(w2->rows()[8].radix, Radix::Bin);
+    QVERIFY(w2->rows()[8].expanded);
+    QCOMPARE(w2->rows()[9].bit, 1);
+    QCOMPARE(w2->rows()[9].expr, 0);
+
+    // Reload (F5) re-evaluates expressions against the re-read dump
+    const std::shared_ptr<const vcd::Signal> before = w2->expressions()[0].sig;  // keep alive: compare identity
+    QAction* reload = nullptr;
+    for (QAction* a : win2.findChildren<QAction*>())
+        if (a->text() == "&Reload VCD") reload = a;
+    QVERIFY(reload);
+    reload->trigger();
+    QTRY_VERIFY(!w2->expressions().empty() && w2->expressions()[0].sig && w2->expressions()[0].sig != before);
+    QCOMPARE(int(w2->rows().size()), 11);
+    QCOMPARE(w2->expressions()[0].sig->times, before->times);
 }
 
 void TestViewer::viewClampAndZoomBox() {
@@ -417,6 +510,239 @@ void TestViewer::recentFiles() {
     win.openVcd(vcd, [&] { done = true; });
     QTRY_VERIFY(done);
     QVERIFY(win.recentVcds().isEmpty());
+}
+
+void TestViewer::exprParse() {
+    const auto d = exprData();
+    auto width = [&](const char* text) {
+        auto e = vcd::compileExpr(text, *d, nullptr);
+        return e ? vcd::exprWidth(*e) : -1;
+    };
+    QCOMPARE(width("a & bus"), 8);
+    QCOMPARE(width("bus + bus"), 9);
+    QCOMPARE(width("bus * bus"), 16);
+    QCOMPARE(width("bus == 3"), 1);
+    QCOMPARE(width("{a, bus}"), 9);
+    QCOMPARE(width("bus[7:4]"), 4);
+    QCOMPARE(width("a ? bus : 'z"), 8);
+    QCOMPARE(width("&bus"), 1);
+    QCOMPARE(width("8'h3c"), 8);
+    QCOMPARE(width("'hff"), 8);
+    QCOMPARE(width("42"), 6);
+    QCOMPARE(width("top.x.v ^ top.u.bus"), 8);       // full names
+    QCOMPARE(width("\"top.u.bus [7:0]\"[0]"), 1);  // quoted exact name
+
+    // precedence, checked on constant expressions (evaluated at time 0)
+    auto constant = [&](const char* text) {
+        auto s = evalExpr(*d, text);
+        return s ? valueAt(*s, 0) : std::string("?");
+    };
+    QCOMPARE(constant("1 | 0 & 0"), std::string("1"));
+    QCOMPARE(constant("2 + 3 * 4 == 14"), std::string("1"));
+    QCOMPARE(constant("4'd1 << 2 + 1 == 8"), std::string("1"));
+    QCOMPARE(constant("1 ? 2 : 0 ? 3 : 1"), std::string("10"));
+    QCOMPARE(constant("4'b10x1"), std::string("10x1"));
+    QCOMPARE(constant("6'hx"), std::string("xxxxxx"));  // leftmost x digit extends
+    QCOMPARE(constant("8'b1"), std::string("00000001"));
+    QCOMPARE(constant("4'hff"), std::string("1111"));   // truncated to the size
+
+    auto error = [&](const char* text, int* pos = nullptr) {
+        vcd::ExprError err;
+        auto e = vcd::compileExpr(text, *d, &err);
+        if (pos) *pos = err.pos;
+        return e ? QString() : err.message;
+    };
+    int pos = -1;
+    QVERIFY(error("nope", &pos).contains("unknown signal"));
+    QCOMPARE(pos, 0);
+    QVERIFY(error("a & v", &pos).contains("ambiguous"));
+    QCOMPARE(pos, 4);
+    QVERIFY(error("r + 1").contains("real"));
+    QVERIFY(error("a + #", &pos).contains("unexpected character"));
+    QCOMPARE(pos, 4);
+    QVERIFY(error("a &").contains("incomplete"));
+    QVERIFY(error("bus[8]").contains("out of range"));
+    QVERIFY(error("bus[3:5]").contains("[high:low]"));
+    QVERIFY(error("(a").contains("expected ')'"));
+    QVERIFY(error("a b").contains("unexpected"));
+    QVERIFY(error("{a, 'z}").contains("fill"));
+
+    // references: unique leaf, else the quoted exact name
+    QCOMPARE(vcd::exprReference(*d, 0), QString("a"));
+    QCOMPARE(vcd::exprReference(*d, 2), QString("bus"));
+    QCOMPARE(vcd::exprReference(*d, 3), QString("top.x.v"));
+    const QStringList comp = vcd::exprCompletions(*d);
+    QVERIFY(comp.contains("bus") && comp.contains("top.u.bus") && comp.contains("top.y.v"));
+    QVERIFY(!comp.contains("r") && !comp.contains("top.r"));  // reals can't be used
+}
+
+void TestViewer::exprEval() {
+    const auto d = exprData();
+    // a: 0@0 1@10 x@20 z@30    b: 1@0 0@15 1@25    bus: 0f@0 ff@10 000000x1@20
+    struct Case {
+        const char* expr;
+        std::vector<std::pair<uint64_t, std::string>> want;  // exactly the recorded changes
+    };
+    const Case cases[] = {
+        {"a & b", {{0, "0"}, {10, "1"}, {15, "0"}, {25, "x"}}},  // x & 0 = 0 at 20
+        {"a | b", {{0, "1"}, {20, "x"}, {25, "1"}}},             // z | 1 = 1 at 30
+        {"a ^ b", {{0, "1"}, {10, "0"}, {15, "1"}, {20, "x"}}},
+        {"~a", {{0, "1"}, {10, "0"}, {20, "x"}}},
+        {"!a || b", {{0, "1"}, {15, "0"}, {20, "x"}, {25, "1"}}},
+        {"bus + 1", {{0, "000010000"}, {10, "100000000"}, {20, "xxxxxxxxx"}}},
+        {"bus - 8'h10", {{0, "111111111"}, {10, "011101111"}, {20, "xxxxxxxxx"}}},
+        {"-bus", {{0, "11110001"}, {10, "00000001"}, {20, "xxxxxxxx"}}},
+        {"bus * 2", {{0, "0000011110"}, {10, "0111111110"}, {20, "xxxxxxxxxx"}}},
+        {"bus >> 4", {{0, "00000000"}, {10, "00001111"}, {20, "00000000"}}},  // x shifted out
+        {"bus >> 1", {{0, "00000111"}, {10, "01111111"}, {20, "0000000x"}}},
+        {"bus << 1", {{0, "00011110"}, {10, "11111110"}, {20, "00000x10"}}},
+        {"bus[3:0] == 4'hf", {{0, "1"}, {20, "x"}}},
+        {"bus > 8'h0f", {{0, "0"}, {10, "1"}, {20, "x"}}},
+        {"&bus", {{0, "0"}, {10, "1"}, {20, "0"}}},
+        {"|bus", {{0, "1"}}},
+        {"^bus", {{0, "0"}, {20, "x"}}},
+        {"a ? bus : 8'h00", {{0, "00000000"}, {10, "11111111"}, {20, "000000xx"}}},
+        {"b ? 'z : bus[3:0]", {{0, "zzzz"}, {15, "1111"}, {20, "00x1"}, {25, "zzzz"}}},
+        {"{a, bus[1:0]}", {{0, "011"}, {10, "111"}, {20, "xx1"}, {30, "zx1"}}},
+        {"bus[1]", {{0, "1"}, {20, "x"}}},
+    };
+    for (const Case& c : cases) {
+        auto s = evalExpr(*d, c.expr);
+        QVERIFY2(s, c.expr);
+        std::vector<std::pair<uint64_t, std::string>> got;
+        for (size_t i = 0; i < s->count(); ++i) got.push_back({s->times[i], valueAt(*s, s->times[i])});
+        if (got != c.want) {
+            QString g;
+            for (const auto& [t, v] : got) g += QString(" %1@%2").arg(QString::fromStdString(v)).arg(t);
+            QFAIL(qPrintable(QString("%1 gave%2").arg(c.expr, g)));
+        }
+    }
+    // progress and cancel (checked every 65536 evaluation steps)
+    vcd::Data big;
+    vcd::Signal t = makeSig("", "t", 1, {});
+    for (uint64_t i = 0; i < 200000; ++i) {
+        t.times.push_back(i);
+        t.data.push_back(uint8_t(i & 1));
+    }
+    big.sigs.push_back(t);
+    auto e = vcd::compileExpr("~t", big, nullptr);
+    vcd::Progress p;
+    auto full = vcd::evaluateExpr(*e, big, "x", &p);
+    QVERIFY(full);
+    QCOMPARE(int(full->count()), 200000);
+    QVERIFY(p.permille > 0);
+    p.cancel = true;
+    QVERIFY(!vcd::evaluateExpr(*e, big, "x", &p));
+}
+
+void TestViewer::exprOnSample() {
+    QString err;
+    auto d = vcd::parse(samplePath(), nullptr, &err);
+    QVERIFY2(d, qPrintable(err));
+    auto s = evalExpr(*d, "top.bus.valid & rst_n");
+    QVERIFY(s);
+    QCOMPARE(s->width, 1);
+    const vcd::Signal& valid = d->sigs[7];
+    const vcd::Signal& rst = d->sigs[1];
+    QCOMPARE(QString::fromStdString(valid.name), QString("top.bus.valid"));
+    std::vector<uint64_t> times(valid.times);
+    times.insert(times.end(), rst.times.begin(), rst.times.end());
+    QVERIFY(times.size() > 10);
+    for (uint64_t t : times) {
+        const std::string a = valueAt(valid, t), b = valueAt(rst, t);
+        const std::string want = (a == "0" || b == "0") ? "0" : (a == "1" && b == "1") ? "1" : "x";
+        QCOMPARE(valueAt(*s, t), want);
+    }
+    for (size_t i = 1; i < s->count(); ++i) QVERIFY(valueAt(*s, s->times[i]) != valueAt(*s, s->times[i - 1]));
+}
+
+void TestViewer::exprDialog() {
+    QString err;
+    std::shared_ptr<const vcd::Data> d = vcd::parse(samplePath(), nullptr, &err);
+    ExpressionDialog dlg(d);
+    QVERIFY(dlg.status().contains("Enter"));
+    dlg.setText("valid &");
+    QVERIFY(dlg.status().startsWith("Column 8"));
+    QVERIFY(!dlg.compiled());
+    dlg.setText("valid & rst_n");
+    QCOMPARE(dlg.status(), QString("OK: 1 bit"));
+    QVERIFY(dlg.compiled());
+    dlg.setText("pc + 1");
+    QCOMPARE(dlg.status(), QString("OK: 17 bits"));
+
+    // dropping signals from the tree inserts their names
+    dlg.setText("");
+    QMimeData mime;
+    mime.setData(kSignalMime, encodeSignalList({1, 7}));
+    QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(dlg.textEdit(), &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(dlg.textEdit(), &drop);
+    QCOMPARE(dlg.text(), QString("rst_n & valid"));
+
+    // In the app the dialog is non-modal, so the signal tree stays usable for dragging
+    {
+        QTemporaryDir dir;
+        const QString vcd = dir.filePath("d.vcd");
+        QVERIFY(QFile::copy(samplePath(), vcd));
+        MainWindow win;
+        bool loaded = false;
+        win.openVcd(vcd, [&] { loaded = true; });
+        QTRY_VERIFY(loaded);
+        QAction* addA = nullptr;
+        for (QAction* a : win.findChildren<QAction*>())
+            if (a->text() == "Add E&xpression...") addA = a;
+        QVERIFY(addA);
+        addA->trigger();
+        auto* open = win.findChild<ExpressionDialog*>();
+        QVERIFY(open && open->isVisible() && !open->isModal());
+        addA->trigger();  // a second request reuses the open dialog
+        QCOMPARE(int(win.findChildren<ExpressionDialog*>().size()), 1);
+        open->setName("hs");
+        open->setText("valid & rst_n");
+        open->accept();
+        QTRY_VERIFY(!win.wave()->expressions().empty());
+        QCOMPARE(win.wave()->expressions()[0].name, QString("hs"));
+        QTRY_VERIFY(win.findChild<ExpressionDialog*>() == nullptr);  // deleted on close
+    }
+
+    // WaveView: prefill from the selection, expression rows draw and expand
+    WaveView w;
+    w.resize(1000, 500);
+    w.setData(d);
+    w.addSignals({1, 7});
+    QCOMPARE(w.selectionAsExpression(), QString("rst_n & valid"));
+    // rows dragged out of the view carry that text, and the expression field accepts it
+    std::unique_ptr<QMimeData> rowsMime(w.selectionMimeData());
+    QVERIFY(rowsMime && rowsMime->text() == "rst_n & valid");
+    dlg.setText("clk | ");
+    dlg.textEdit()->setCursorPosition(dlg.textEdit()->text().size());
+    const QPoint endPos(dlg.textEdit()->width() - 4, dlg.textEdit()->height() / 2);
+    QDragEnterEvent enter2(endPos, Qt::CopyAction, rowsMime.get(), Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(dlg.textEdit(), &enter2);
+    QVERIFY(enter2.isAccepted());
+    QDropEvent drop2(QPointF(endPos), Qt::CopyAction, rowsMime.get(), Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(dlg.textEdit(), &drop2);
+    QCOMPARE(dlg.text(), QString("clk | rst_n & valid"));
+    QCOMPARE(dlg.status(), QString("OK: 1 bit"));
+    QCOMPARE(w.rowAfterSelection(), 2);
+    auto sig = evalExpr(*d, "pc[3:0]");
+    QVERIFY(sig);
+    QCOMPARE(w.addExpression({"", "pc[3:0]", sig}, 1), 0);
+    QVERIFY(w.rows()[1].isExpr());
+    w.toggleExpandSelected();
+    QCOMPARE(int(w.rows().size()), 3 + 4);
+    QCOMPARE(w.rows()[2].expr, 0);
+    QCOMPARE(w.rows()[2].bit, 3);
+    QVERIFY(!w.grab().isNull());
+    w.setCursorTime(0);
+    w.jumpEdge(true);  // works on expression rows like on signals
+    QVERIFY(w.cursorTime() > 0);
+    // editing to a different width collapses the bit rows
+    w.updateExpression(0, {"low", "pc[1:0]", evalExpr(*d, "pc[1:0]")});
+    QCOMPARE(int(w.rows().size()), 3);
+    QVERIFY(!w.rows()[1].expanded);
 }
 
 QTEST_MAIN(TestViewer)

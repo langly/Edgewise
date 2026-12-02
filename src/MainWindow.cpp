@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "ExpressionDialog.h"
 #include "MarkerPanel.h"
 #include "SignalTree.h"
 #include "WaveView.h"
@@ -52,6 +53,8 @@ MainWindow::MainWindow() {
     connect(tree_, &SignalTree::addRequested, wave_, [this](const QList<int>& s) { wave_->addSignals(s); });
     connect(wave_, &WaveView::cursorChanged, this, &MainWindow::updateStatus);
     connect(wave_, &WaveView::markersChanged, this, &MainWindow::updateStatus);
+    connect(wave_, &WaveView::addExpressionRequested, this, &MainWindow::addExpressionDialog);
+    connect(wave_, &WaveView::editExpressionRequested, this, &MainWindow::editExpressionDialog);
 
     createActions();
     setWindowTitle("Edgewise");
@@ -125,6 +128,10 @@ void MainWindow::createActions() {
     waveAction(view, "&Expand / Collapse Bits", QKeySequence("E"), [this] { wave_->toggleExpandSelected(); });
     waveAction(view, "Re&move Selected Rows", QKeySequence::Delete, [this] { wave_->removeSelected(); });
     waveAction(view, "Select &All Rows", QKeySequence::SelectAll, [this] { wave_->selectAll(); });
+    view->addSeparator();
+    view->addAction("Add E&xpression...", this, [this] {
+        addExpressionDialog(wave_->rowAfterSelection(), wave_->selectionAsExpression());
+    })->setShortcut(QKeySequence("Ctrl+Shift+E"));
 
     QMenu* nav = menuBar()->addMenu("&Navigate");
     QAction* prev = waveAction(nav, "&Previous Edge", QKeySequence(Qt::Key_Left), [this] { wave_->jumpEdge(false); });
@@ -227,17 +234,12 @@ void MainWindow::openPath(const QString& path, std::function<void()> then) {
     else openVcd(path, std::move(then));
 }
 
-void MainWindow::openVcd(const QString& path, std::function<void()> then) {
-    if (loading_) return;
+void MainWindow::runWithProgress(const QString& label, std::function<void(vcd::Progress*)> work,
+                                 std::function<void(bool cancelled)> done) {
     loading_ = true;
     auto progress = std::make_shared<vcd::Progress>();
-    auto result = std::make_shared<std::shared_ptr<vcd::Data>>();
-    auto error = std::make_shared<QString>();
-    auto clock = std::make_shared<QElapsedTimer>();
-    clock->start();
-
-    QThread* worker = QThread::create([=] { *result = vcd::parse(path, progress.get(), error.get()); });
-    auto* dlg = new QProgressDialog("Loading " + QFileInfo(path).fileName() + "...", "Cancel", 0, 1000, this);
+    QThread* worker = QThread::create([progress, work = std::move(work)] { work(progress.get()); });
+    auto* dlg = new QProgressDialog(label, "Cancel", 0, 1000, this);
     dlg->setWindowModality(Qt::WindowModal);
     dlg->setMinimumDuration(400);
     dlg->setAutoClose(false);
@@ -247,45 +249,135 @@ void MainWindow::openVcd(const QString& path, std::function<void()> then) {
     poll->start(50);
     connect(dlg, &QProgressDialog::canceled, this, [progress] { progress->cancel = true; });
 
-    connect(worker, &QThread::finished, this, [=] {
+    connect(worker, &QThread::finished, this, [=, done = std::move(done)] {
         dlg->deleteLater();
         worker->deleteLater();
         loading_ = false;
-        if (!*result) {
-            if (!progress->cancel) QMessageBox::warning(this, "Load failed", *error);
-            return;
-        }
-        const qint64 ms = clock->elapsed();
-        std::shared_ptr<const vcd::Data> d = std::move(*result);
-        wave_->setData(d);
-        tree_->setData(d.get());
-        if (d->sigs.size() <= 64) {  // small dumps: show everything
-            std::vector<WaveView::Row> all;
-            for (int i = 0; i < int(d->sigs.size()); ++i) all.push_back({i, -1, Radix::Hex, false, false, {}});
-            wave_->setRows(std::move(all));
-        }
-        size_t changes = 0;
-        for (const auto& s : d->sigs) changes += s.count();
-        loadInfo_ = QString("%1 signals, %2 changes, end #%3 | parsed in %4 s, %5 MB")
-                        .arg(d->sigs.size())
-                        .arg(changes)
-                        .arg(d->endTime)
-                        .arg(ms / 1000.0, 0, 'f', 2)
-                        .arg(d->memoryBytes() / 1048576.0, 0, 'f', 1);
-        qInfo("%s: %s", qPrintable(QFileInfo(path).fileName()), qPrintable(loadInfo_));
-        setWindowTitle("Edgewise - " + QFileInfo(path).fileName());
-        if (recordRecent_) addRecentVcd(path);
-        updateStatus();
-        if (then) then();
+        done(progress->cancel);
     });
     worker->start();
+}
+
+void MainWindow::openVcd(const QString& path, std::function<void()> then) {
+    if (loading_) return;
+    auto result = std::make_shared<std::shared_ptr<vcd::Data>>();
+    auto error = std::make_shared<QString>();
+    auto clock = std::make_shared<QElapsedTimer>();
+    clock->start();
+
+    runWithProgress(
+        "Loading " + QFileInfo(path).fileName() + "...",
+        [=](vcd::Progress* progress) { *result = vcd::parse(path, progress, error.get()); },
+        [=](bool cancelled) {
+            if (!*result) {
+                if (!cancelled) QMessageBox::warning(this, "Load failed", *error);
+                return;
+            }
+            const qint64 ms = clock->elapsed();
+            std::shared_ptr<const vcd::Data> d = std::move(*result);
+            if (exprDialog_) exprDialog_->close();  // it was built against the old data
+            wave_->setData(d);
+            tree_->setData(d.get());
+            if (d->sigs.size() <= 64) {  // small dumps: show everything
+                std::vector<WaveView::Row> all;
+                for (int i = 0; i < int(d->sigs.size()); ++i) all.push_back({i, -1, Radix::Hex, false, false, {}});
+                wave_->setRows(std::move(all));
+            }
+            size_t changes = 0;
+            for (const auto& s : d->sigs) changes += s.count();
+            loadInfo_ = QString("%1 signals, %2 changes, end #%3 | parsed in %4 s, %5 MB")
+                            .arg(d->sigs.size())
+                            .arg(changes)
+                            .arg(d->endTime)
+                            .arg(ms / 1000.0, 0, 'f', 2)
+                            .arg(d->memoryBytes() / 1048576.0, 0, 'f', 1);
+            qInfo("%s: %s", qPrintable(QFileInfo(path).fileName()), qPrintable(loadInfo_));
+            setWindowTitle("Edgewise - " + QFileInfo(path).fileName());
+            if (recordRecent_) addRecentVcd(path);
+            updateStatus();
+            if (then) then();
+        });
+}
+
+void MainWindow::evaluateExpressions(std::vector<ExprJob> jobs,
+                                     std::function<void(std::vector<std::shared_ptr<const vcd::Signal>>)> done) {
+    std::shared_ptr<const vcd::Data> data = wave_->sharedData();
+    if (!data || loading_) return;
+    auto results = std::make_shared<std::vector<std::shared_ptr<const vcd::Signal>>>(jobs.size());
+    runWithProgress(
+        jobs.size() == 1 ? "Evaluating " + jobs[0].second + "..." : QString("Evaluating %1 expressions...").arg(jobs.size()),
+        [=](vcd::Progress* progress) {
+            for (size_t i = 0; i < jobs.size() && !progress->cancel; ++i)
+                if (jobs[i].first) (*results)[i] = vcd::evaluateExpr(*jobs[i].first, *data, jobs[i].second.toStdString(), progress);
+        },
+        [=](bool cancelled) {
+            if (wave_->sharedData() != data) return;  // VCD was reloaded meanwhile
+            if (cancelled) std::fill(results->begin(), results->end(), nullptr);
+            done(*results);
+        });
+}
+
+bool MainWindow::addExpression(const QString& name, const QString& text, int insertAt, std::function<void()> then) {
+    const vcd::Data* d = wave_->data();
+    if (!d) return false;
+    auto compiled = vcd::compileExpr(text, *d, nullptr);
+    if (!compiled) return false;
+    WaveView::Expression e{name, text, nullptr};
+    evaluateExpressions({{compiled, e.label()}}, [this, e, insertAt, then](auto sigs) mutable {
+        if (!sigs[0]) return;
+        e.sig = sigs[0];
+        wave_->addExpression(e, insertAt);
+        if (then) then();
+    });
+    return true;
+}
+
+ExpressionDialog* MainWindow::newExpressionDialog(const QString& title) {
+    if (exprDialog_) {  // already open: bring it forward instead of stacking another
+        exprDialog_->raise();
+        exprDialog_->activateWindow();
+        return nullptr;
+    }
+    auto* dlg = new ExpressionDialog(wave_->sharedData(), this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(title);
+    exprDialog_ = dlg;
+    return dlg;
+}
+
+void MainWindow::addExpressionDialog(int insertAt, const QString& prefill) {
+    if (!wave_->data() || loading_) return;
+    ExpressionDialog* dlg = newExpressionDialog("Add expression");
+    if (!dlg) return;
+    dlg->setText(prefill);
+    connect(dlg, &QDialog::accepted, this, [this, dlg, insertAt] { addExpression(dlg->name(), dlg->text(), insertAt); });
+    dlg->show();
+}
+
+void MainWindow::editExpressionDialog(int i) {
+    if (!wave_->data() || loading_ || i < 0 || i >= int(wave_->expressions().size())) return;
+    ExpressionDialog* dlg = newExpressionDialog("Edit expression");
+    if (!dlg) return;
+    const WaveView::Expression& old = wave_->expressions()[size_t(i)];
+    dlg->setName(old.name);
+    dlg->setText(old.text);
+    connect(dlg, &QDialog::accepted, this, [this, dlg, i] {
+        if (!dlg->compiled() || i >= int(wave_->expressions().size())) return;
+        WaveView::Expression e{dlg->name(), dlg->text(), nullptr};
+        evaluateExpressions({{dlg->compiled(), e.label()}}, [this, e, i](auto sigs) mutable {
+            if (!sigs[0]) return;
+            e.sig = sigs[0];
+            wave_->updateExpression(i, e);
+        });
+    });
+    dlg->show();
 }
 
 QJsonObject MainWindow::sessionJson(const QString& relativeTo) const {
     QJsonObject o;
     const vcd::Data* d = wave_->data();
     if (!d) return o;
-    o["version"] = 1;
+    o["version"] = 2;
     o["vcd"] = relativeTo.isEmpty() ? d->path : QDir(relativeTo).relativeFilePath(d->path);
     o["view"] = QJsonObject{{"start", wave_->viewStart()}, {"end", wave_->viewEnd()}};
     o["cursor"] = wave_->cursorTime();
@@ -293,10 +385,23 @@ QJsonObject MainWindow::sessionJson(const QString& relativeTo) const {
     QJsonArray markers;
     for (const auto& m : wave_->markers()) markers.append(QJsonObject{{"name", m.name}, {"time", m.time}});
     o["markers"] = markers;
-    QJsonArray rows;
+    QJsonArray rows, exprs;
+    QHash<int, int> exprIndex;  // view expression index -> saved index (only referenced ones are saved)
     for (const auto& r : wave_->rows()) {
         if (r.isSpacer()) {
             rows.append(QJsonObject{{"spacer", r.label}});
+            continue;
+        }
+        if (r.isExpr()) {
+            if (!exprIndex.contains(r.expr)) {
+                const auto& e = wave_->expressions()[size_t(r.expr)];
+                exprIndex.insert(r.expr, int(exprs.size()));
+                exprs.append(QJsonObject{{"name", e.name}, {"expr", e.text}});
+            }
+            rows.append(QJsonObject{{"expression", exprIndex[r.expr]},
+                                    {"bit", r.bit},
+                                    {"radix", radixName(r.radix)},
+                                    {"expanded", r.expanded}});
             continue;
         }
         rows.append(QJsonObject{{"signal", QString::fromStdString(d->sigs[size_t(r.sig)].name)},
@@ -305,12 +410,39 @@ QJsonObject MainWindow::sessionJson(const QString& relativeTo) const {
                                 {"expanded", r.expanded}});
     }
     o["rows"] = rows;
+    if (!exprs.isEmpty()) o["expressions"] = exprs;
     return o;
 }
 
-void MainWindow::applySession(const QJsonObject& o) {
+void MainWindow::applySession(const QJsonObject& o, std::function<void()> then) {
     const vcd::Data* d = wave_->data();
     if (!d) return;
+    const QJsonArray saved = o["expressions"].toArray();
+    if (saved.isEmpty()) {
+        finishApplySession(o, {});
+        if (then) then();
+        return;
+    }
+    // Expressions are re-evaluated against the (possibly re-simulated) dump.
+    std::vector<WaveView::Expression> exprs;
+    std::vector<ExprJob> jobs;
+    for (const QJsonValue& v : saved) {
+        WaveView::Expression e{v["name"].toString(), v["expr"].toString(), nullptr};
+        jobs.push_back({vcd::compileExpr(e.text, *d, nullptr), e.label()});
+        exprs.push_back(e);
+    }
+    evaluateExpressions(std::move(jobs), [this, o, exprs, then](auto sigs) mutable {
+        for (size_t i = 0; i < exprs.size(); ++i) exprs[i].sig = sigs[i];
+        finishApplySession(o, std::move(exprs));
+        if (then) then();
+    });
+}
+
+void MainWindow::finishApplySession(const QJsonObject& o, std::vector<WaveView::Expression> exprs) {
+    const vcd::Data* d = wave_->data();
+    if (!d) return;
+    int failedExprs = int(std::count_if(exprs.begin(), exprs.end(), [](const auto& e) { return !e.sig; }));
+    wave_->setExpressions(exprs);
     QHash<QString, int> byName;
     for (int i = 0; i < int(d->sigs.size()); ++i) byName.insert(QString::fromStdString(d->sigs[size_t(i)].name), i);
 
@@ -320,6 +452,12 @@ void MainWindow::applySession(const QJsonObject& o) {
         const QJsonObject r = v.toObject();
         if (r.contains("spacer")) {
             rows.push_back({-1, -1, Radix::Hex, false, false, r["spacer"].toString()});
+            continue;
+        }
+        if (r.contains("expression")) {
+            const int ex = r["expression"].toInt(-1);
+            if (ex < 0 || ex >= int(exprs.size()) || !exprs[size_t(ex)].sig) continue;  // counted in failedExprs
+            rows.push_back({-1, r["bit"].toInt(-1), radixFromName(r["radix"].toString()), r["expanded"].toBool(), false, {}, ex});
             continue;
         }
         auto it = byName.find(r["signal"].toString());
@@ -336,7 +474,10 @@ void MainWindow::applySession(const QJsonObject& o) {
     const QJsonObject view = o["view"].toObject();
     if (view["end"].toDouble() > view["start"].toDouble()) wave_->setView(view["start"].toDouble(), view["end"].toDouble());
     wave_->setCursorTime(o["cursor"].toDouble(-1));
-    if (missing) statusBar()->showMessage(QString("%1 signal(s) from the session were not found in the VCD").arg(missing), 8000);
+    QStringList problems;
+    if (missing) problems << QString("%1 signal(s) from the session were not found in the VCD").arg(missing);
+    if (failedExprs) problems << QString("%1 expression(s) could not be evaluated").arg(failedExprs);
+    if (!problems.isEmpty()) statusBar()->showMessage(problems.join("; "), 8000);
 }
 
 bool MainWindow::openSession(const QString& path, std::function<void()> then) {
@@ -355,9 +496,8 @@ bool MainWindow::openSession(const QString& path, std::function<void()> then) {
     QString vcdPath = o["vcd"].toString();
     if (QFileInfo(vcdPath).isRelative()) vcdPath = QFileInfo(path).dir().filePath(vcdPath);
     openVcd(vcdPath, [this, o, path, then] {
-        applySession(o);
         sessionPath_ = path;
-        if (then) then();
+        applySession(o, then);
     });
     return true;
 }

@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+class QMimeData;
 class QScrollBar;
 class QFontMetricsF;
 
@@ -29,8 +30,19 @@ public:
         Radix radix = Radix::Hex;
         bool expanded = false;
         bool selected = false;
-        QString label;   // spacer text (only used when sig < 0)
-        bool isSpacer() const { return sig < 0; }
+        QString label;   // spacer text (only used for spacers)
+        int expr = -1;   // >= 0: row shows expressions()[expr] (sig is then -1)
+        bool isSpacer() const { return sig < 0 && expr < 0; }
+        bool isExpr() const { return expr >= 0; }
+        bool sameSource(const Row& o) const { return sig == o.sig && expr == o.expr; }
+    };
+    // A custom expression, evaluated into a signal (null if it failed, e.g.
+    // a signal it uses is missing after a reload).
+    struct Expression {
+        QString name;  // optional display name
+        QString text;
+        std::shared_ptr<const vcd::Signal> sig;
+        QString label() const { return name.isEmpty() ? text : name; }
     };
     struct Marker {
         QString name;
@@ -41,6 +53,7 @@ public:
 
     void setData(std::shared_ptr<const vcd::Data> d);
     const vcd::Data* data() const { return data_.get(); }
+    std::shared_ptr<const vcd::Data> sharedData() const { return data_; }
 
     // rows
     const std::vector<Row>& rows() const { return rows_; }
@@ -53,6 +66,17 @@ public:
     void toggleExpandSelected();
     void selectAll();
     bool hasSelection() const;
+
+    // expressions
+    const std::vector<Expression>& expressions() const { return exprs_; }
+    void setExpressions(std::vector<Expression> e);  // call before setRows that reference them
+    int addExpression(Expression e, int insertAt = -1);  // appends a selected row; returns the index
+    void updateExpression(int i, Expression e);
+    QString selectionAsExpression() const;  // selected signals joined by " & "
+    int rowAfterSelection() const;          // insertion index below the last selected row, or the end
+    // Drag payload when selected rows are dragged out of the view: the rows as
+    // expression text (text/plain), e.g. for the expression dialog.
+    QMimeData* selectionMimeData() const;
 
     // time view / cursor
     double viewStart() const { return t0_; }
@@ -80,6 +104,8 @@ Q_SIGNALS:
     void cursorChanged(double t);
     void markersChanged();
     void rowsChanged();
+    void addExpressionRequested(int insertAt, const QString& prefill);
+    void editExpressionRequested(int expr);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -101,6 +127,7 @@ private:
     struct Batch;
     enum class Drag { None, Pending, Reorder, PanPending, Pan, ZoomPending, Zoom, ResizeNames };
 
+    const vcd::Signal& baseSignal(const Row& r) const;  // the signal or expression, ignoring r.bit
     const vcd::Signal& rowSignal(const Row& r) const;
     void drawTrace(Batch& b, const vcd::Signal& s, const Row& row, float yTop, const QFontMetricsF& fm) const;
     float toX(double t) const;
@@ -121,12 +148,14 @@ private:
     void syncScrollBars();
     QString rowLabel(const Row& r) const;
     void rowsEdited();
+    void startExternalDrag();
     void promptInsertSpacer(int index);
     void promptRenameSpacer(int row);
 
     std::shared_ptr<const vcd::Data> data_;
     mutable std::map<std::pair<int, int>, std::unique_ptr<vcd::Signal>> bitCache_;
     std::vector<Row> rows_;
+    std::vector<Expression> exprs_;
     std::vector<Marker> markers_;
     double t0_ = 0, t1_ = 1, cursor_ = -1;
     int scrollY_ = 0;

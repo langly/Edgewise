@@ -13,7 +13,9 @@ add_library(vcd_core STATIC
     src/SignalTree.cpp src/SignalTree.h
     src/MarkerPanel.cpp src/MarkerPanel.h
     src/VcdData.cpp src/VcdData.h
-    src/ValueFormat.cpp src/ValueFormat.h)
+    src/ValueFormat.cpp src/ValueFormat.h
+    src/Expr.cpp src/Expr.h
+    src/ExpressionDialog.cpp src/ExpressionDialog.h)
 target_include_directories(vcd_core PUBLIC src)
 target_link_libraries(vcd_core PUBLIC Qt6::Widgets)
 if(MSVC)

@@ -36,6 +36,19 @@ Command line: `edgewise [file.vcd | file.vcdsession] [--view T0 T1] [--cursor T]
 - Values at the cursor are shown next to each name in that row's radix.
 - Drag the edge of the name column to resize it.
 
+**Custom expressions**: right-click in the name column > Add expression (or View > Add Expression,
+Ctrl+Shift+E) to add a derived row such as `valid & ready`. The expression starts out as the selected
+signals joined with `&`. Double-click an expression row (or right-click > Edit expression) to change it.
+Expression rows draw, expand, show cursor values and work with edge jumps like any signal.
+- Verilog-style operators: `~ ! - & | ^` (unary `& | ^` are reductions), `* + - << >>`,
+  `< <= > >= == !=`, `& ^ |`, `&& ||`, `?:`; bit select `a[3]`, slice `a[7:4]` (bit 0 is the LSB), concatenation `{a, b}`.
+- Constants: `42`, `8'h3c`, `4'b10x1`, `'hff`, and `'0 '1 'x 'z`, which fill to the width they're used at.
+- Signal names: a unique leaf (`valid`), the full name without its range (`top.bus.valid`),
+  or a quoted exact name (`"top.bus.data [3]"`). The dialog autocompletes names and accepts signals dragged from the tree or rows dragged out of the wave view.
+- 4-state like Verilog: `0 & x = 0`, `1 | x = 1`, z acts as x. Any x/z in an arithmetic
+  or comparison operand gives x. `+`/`-` widen by one bit to keep the carry, `*` by the sum of the widths.
+- Real signals can't be used in expressions yet.
+
 **Navigation** (single-key shortcuts work while the wave view has focus, so they don't
 interfere with typing in the filter box or marker table; click the waves first)
 
@@ -56,8 +69,9 @@ deltas, double-click a delta to jump there. The status bar shows the delta from 
 marker before the cursor.
 
 **Sessions** (`.vcdsession`, JSON): File > Save Session stores the VCD path (relative to the
-session file), rows with radix and expansion, spacers, markers, view range, cursor and name column width.
-File > Reload VCD (F5; Cmd+R on macOS) re-reads the dump after a new simulation run and keeps your layout.
+session file), rows with radix and expansion, spacers, custom expressions, markers, view range, cursor and name column width.
+File > Reload VCD (F5; Cmd+R on macOS) re-reads the dump after a new simulation run and keeps your layout;
+expressions are re-evaluated on the new data.
 
 ## Performance
 
@@ -83,11 +97,13 @@ search instead of visiting every change.
 ```
 src/VcdData.*      parser + compact storage (Signal, Data, extractBit)
 src/ValueFormat.*  radix formatting and x/z classification
+src/Expr.*         custom expressions: parser + 4-state evaluator producing a Signal
+src/ExpressionDialog.*  add/edit expression dialog (completion, live errors)
 src/WaveView.*     the waveform widget (rendering, selection, drag/drop, markers, navigation)
 src/SignalTree.*   scope tree + filter, drag source
 src/MarkerPanel.*  marker table
 src/MainWindow.*   menus, docks, async loading, sessions
-tests/             Qt Test suite (parser, radix, reorder, drop, edges, expand, session round-trip)
+tests/             Qt Test suite (parser, radix, reorder, drop, edges, expand, expressions, session round-trip)
 sample/            gen_sample.py, sample.vcd, demo.vcdsession
 ```
 
